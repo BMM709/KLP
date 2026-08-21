@@ -1,0 +1,256 @@
+-- Services
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ตัวแปรสถานะระบบ
+local selectedPlayers = {} -- รายชื่อผู้เล่นที่เลือก (สูงสุด 5 คน)
+local lockAllActive = false -- สถานะล็อกทั้งหมด
+local aimlockEnabled = true -- เปิด/ปิดระบบล็อกหลัก
+local Prediction = 0.15 -- ค่าคำนวณเผื่อระยะการเคลื่อนที่ (ยิ่งมากยิ่งตามไว)
+
+-- สร้าง ScreenGui
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AdvancedLockGui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = game.CoreGui
+
+-- 1. ปุ่มเปิด-ปิด UI (Toggle Button)
+local ToggleButton = Instance.new("TextButton")
+ToggleButton.Name = "ToggleButton"
+ToggleButton.Size = UDim2.new(0, 110, 0, 40)
+ToggleButton.Position = UDim2.new(0, 20, 0, 20)
+ToggleButton.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+ToggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleButton.Text = "เปิด/ปิด เมนู"
+ToggleButton.TextSize = 14
+ToggleButton.Font = Enum.Font.SourceSansBold
+ToggleButton.Parent = ScreenGui
+
+local UICornerBtn = Instance.new("UICorner")
+UICornerBtn.CornerRadius = UDim.new(0, 8)
+UICornerBtn.Parent = ToggleButton
+
+-- 2. หน้าต่าง UI หลัก (Main Frame - ลากได้)
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 320, 0, 440)
+MainFrame.Position = UDim2.new(0.5, -160, 0.5, -220)
+MainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+MainFrame.Visible = false
+MainFrame.Parent = ScreenGui
+
+local UICornerFrame = Instance.new("UICorner")
+UICornerFrame.CornerRadius = UDim.new(0, 10)
+UICornerFrame.Parent = MainFrame
+
+-- หัวข้อ UI
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 35)
+Title.BackgroundTransparency = 1
+Title.Text = "ระบบล็อกเป้าหมาย (สูงสุด 5 คน)"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.TextSize = 15
+Title.Font = Enum.Font.SourceSansBold
+Title.Parent = MainFrame
+
+-- ปุ่มล็อกทั้งหมด (Lock All)
+local LockAllBtn = Instance.new("TextButton")
+LockAllBtn.Size = UDim2.new(0.9, 0, 0, 32)
+LockAllBtn.Position = UDim2.new(0.05, 0, 0, 40)
+LockAllBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+LockAllBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+LockAllBtn.Text = "ล็อกทั้งหมด: ปิด"
+LockAllBtn.TextSize = 14
+LockAllBtn.Font = Enum.Font.SourceSansBold
+LockAllBtn.Parent = MainFrame
+
+local UICornerLockAll = Instance.new("UICorner")
+UICornerLockAll.CornerRadius = UDim.new(0, 6)
+UICornerLockAll.Parent = LockAllBtn
+
+-- ปุ่มรีเฟรชรายชื่อผู้เล่น (Refresh List Button)
+local RefreshBtn = Instance.new("TextButton")
+RefreshBtn.Size = UDim2.new(0.9, 0, 0, 30)
+RefreshBtn.Position = UDim2.new(0.05, 0, 0, 78)
+RefreshBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+RefreshBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+RefreshBtn.Text = "🔄 รีเฟรชรายชื่อผู้เล่น"
+RefreshBtn.TextSize = 13
+RefreshBtn.Font = Enum.Font.SourceSansBold
+RefreshBtn.Parent = MainFrame
+
+local UICornerRefresh = Instance.new("UICorner")
+UICornerRefresh.CornerRadius = UDim.new(0, 6)
+UICornerRefresh.Parent = RefreshBtn
+
+-- ScrollingFrame สำหรับรายชื่อผู้เล่น
+local ScrollingFrame = Instance.new("ScrollingFrame")
+ScrollingFrame.Size = UDim2.new(0.9, 0, 0, 300)
+ScrollingFrame.Position = UDim2.new(0.05, 0, 0, 115)
+ScrollingFrame.BackgroundTransparency = 1
+ScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+ScrollingFrame.ScrollBarThickness = 6
+ScrollingFrame.Parent = MainFrame
+
+local UIListLayout = Instance.new("UIListLayout")
+UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+UIListLayout.Padding = UDim.new(0, 5)
+UIListLayout.Parent = ScrollingFrame
+
+-- ระบบลาก UI (Draggable)
+local dragging, dragInput, dragStart, startPos
+
+MainFrame.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = MainFrame.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging then
+			local delta = input.Position - dragStart
+			MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end
+end)
+
+-- ปุ่มเปิด-ปิด UI หลัก
+ToggleButton.MouseButton1Click:Connect(function()
+	MainFrame.Visible = not MainFrame.Visible
+end)
+
+-- ฟังก์ชันอัปเดตรีรายชื่อผู้เล่นในเซิร์ฟเวอร์
+local function updatePlayerList()
+	for _, child in ipairs(ScrollingFrame:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+	
+	-- เคลียร์รายชื่อคนที่ออกจากเกมไปแล้ว
+	for i = #selectedPlayers, 1, -1 do
+		if not selectedPlayers[i].Parent then
+			table.remove(selectedPlayers, i)
+		end
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			local pBtn = Instance.new("TextButton")
+			pBtn.Size = UDim2.new(1, 0, 0, 35)
+			pBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+			pBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+			pBtn.Text = player.Name
+			pBtn.TextSize = 14
+			pBtn.Font = Enum.Font.SourceSans
+			pBtn.Parent = ScrollingFrame
+			
+			local corner = Instance.new("UICorner")
+			corner.CornerRadius = UDim.new(0, 6)
+			corner.Parent = pBtn
+			
+			if table.find(selectedPlayers, player) then
+				pBtn.BackgroundColor3 = Color3.fromRGB(50, 150, 50)
+			end
+			
+			pBtn.MouseButton1Click:Connect(function()
+				local foundIndex = table.find(selectedPlayers, player)
+				if foundIndex then
+					table.remove(selectedPlayers, foundIndex)
+					pBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+				else
+					if #selectedPlayers < 5 then
+						table.insert(selectedPlayers, player)
+						pBtn.BackgroundColor3 = Color3.fromRGB(50, 150, 50)
+					else
+						pBtn.Text = "เลือกได้สูงสุด 5 คน!"
+						task.wait(1)
+						pBtn.Text = player.Name
+					end
+				end
+			end)
+		end
+	end
+	ScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, (#Players:GetPlayers() - 1) * 40)
+end
+
+Players.PlayerAdded:Connect(updatePlayerList)
+Players.PlayerRemoving:Connect(updatePlayerList)
+updatePlayerList()
+
+-- ปุ่มรีเฟรช
+RefreshBtn.MouseButton1Click:Connect(function()
+	updatePlayerList()
+	RefreshBtn.Text = "✅ รีเฟรชเรียบร้อย!"
+	task.wait(1)
+	RefreshBtn.Text = "🔄 รีเฟรชรายชื่อผู้เล่น"
+end)
+
+-- ปุ่มล็อกทั้งหมด
+LockAllBtn.MouseButton1Click:Connect(function()
+	lockAllActive = not lockAllActive
+	if lockAllActive then
+		LockAllBtn.BackgroundColor3 = Color3.fromRGB(50, 180, 50)
+		LockAllBtn.Text = "ล็อกทั้งหมด: เปิด"
+	else
+		LockAllBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+		LockAllBtn.Text = "ล็อกทั้งหมด: ปิด"
+	end
+end)
+
+-- ฟังก์ชันค้นหาเป้าหมาย
+local function getClosestTarget()
+	local closestPlayer = nil
+	local shortestDistance = math.huge
+	
+	-- ถ้ามีการเลือกผู้เล่นไว้ (เน้นคนแรกที่เลือก)
+	if #selectedPlayers > 0 then
+		for _, p in pairs(selectedPlayers) do
+			if p and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+				return p.Character.HumanoidRootPart
+			end
+		end
+	end
+	
+	-- ถ้าเปิด "ล็อกทั้งหมด" ให้หาคนที่อยู่ใกล้ตัวที่สุด
+	if lockAllActive and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+		for _, player in pairs(Players:GetPlayers()) do
+			if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+				local pos = player.Character.HumanoidRootPart.Position
+				local dist = (pos - LocalPlayer.Character.HumanoidRootPart.Position).Magnitude
+				if dist < shortestDistance then
+					closestPlayer = player.Character.HumanoidRootPart
+					shortestDistance = dist
+				end
+			end
+		end
+	end
+	
+	return closestPlayer
+end
+
+-- ระบบล็อกกล้องแบบกระชากทันทีและติดตาม (RenderStepped)
+RunService.RenderStepped:Connect(function()
+	if not aimlockEnabled then return end
+	
+	local targetPart = getClosestTarget()
+	
+	if targetPart and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
+		-- คำนวณตำแหน่ง + ความเร็วเป้าหมาย (เผื่อระยะวิ่ง)
+		local targetPos = targetPart.Position + (targetPart.Velocity * Prediction)
+		
+		-- หันกล้องไปหาเป้าหมายทันทีแบบกระชาก
+		Camera.CFrame = CFrame.new(Camera.CFrame.Position, targetPos)
+	end
+end)
